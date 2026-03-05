@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SASSY Intelligence Map — Data Flow</title>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;600;700&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Outfit', sans-serif; background: #F9F7F3; color: #1C3B37; overflow: hidden; height: 100vh; }
+        .app { display: flex; flex-direction: column; height: 100vh; }
+        .header { background: #1C3B37; color: #fff; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+        .header h1 { font-family: 'Fraunces', serif; font-size: 20px; font-weight: 600; letter-spacing: -0.3px; }
+        .header .subtitle { font-size: 13px; opacity: 0.6; margin-left: 12px; }
+        .main { flex: 1; display: flex; overflow: hidden; position: relative; }
+        .viewport { flex: 1; overflow: hidden; cursor: grab; position: relative; background: #f4f2ee; }
+        .viewport.panning { cursor: grabbing; }
+        .canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+        .edges-layer { position: absolute; top: 0; left: 0; pointer-events: none; z-index: 1; }
+        .edge-path { transition: stroke 0.2s, stroke-width 0.2s, opacity 0.2s; }
+        .edge-label { font-family: 'JetBrains Mono', monospace; font-size: 10px; fill: #1C3B37; pointer-events: none; }
+        .edge-label-bg { fill: #f4f2ee; }
+        .feedback-label { font-size: 9px; fill: #6a9a5e; }
+
+        /* Stage backgrounds */
+        .stage-bg { position: absolute; left: 0; width: 100%; z-index: 0; border-bottom: 1px solid #e5e2dc; }
+        .stage-header { position: absolute; left: 16px; top: 14px; z-index: 3; }
+        .stage-num { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 500; color: #8a7a68; letter-spacing: 1px; text-transform: uppercase; }
+        .stage-name { font-family: 'Fraunces', serif; font-size: 15px; font-weight: 600; color: #1C3B37; margin-top: 2px; }
+
+        /* Nodes */
+        .node { position: absolute; z-index: 5; cursor: pointer; transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.2s ease; }
+        .node.dimmed { opacity: 0.2; pointer-events: none; }
+        .node-process {
+            background: #fff; border: 2px solid #1C3B37; border-radius: 10px;
+            display: flex; align-items: center; justify-content: center; text-align: center;
+            padding: 10px 14px; font-size: 12px; line-height: 1.35; font-weight: 400;
+            box-shadow: 0 1px 3px rgba(28,59,55,0.06);
+        }
+        .node-process:hover, .node-process.hovered { box-shadow: 0 6px 20px rgba(28,59,55,0.15); transform: translateY(-2px) scale(1.02); border-color: #233634; }
+        .node-process.selected { border-color: #d4a843; border-width: 2.5px; box-shadow: 0 0 0 4px rgba(246,232,175,0.5), 0 6px 20px rgba(28,59,55,0.12); }
+        .node-process.connected { border-color: #1C3B37; box-shadow: 0 3px 10px rgba(28,59,55,0.12); }
+
+        .node-decision { display: flex; align-items: center; justify-content: center; }
+        .diamond-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; }
+        .diamond-bg polygon { fill: #E7F3DA; stroke: #8aba70; stroke-width: 2; transition: fill 0.15s, filter 0.15s; }
+        .node-decision:hover .diamond-bg polygon, .node-decision.hovered .diamond-bg polygon { fill: #d4eac0; filter: drop-shadow(0 4px 10px rgba(138,186,112,0.25)); }
+        .node-decision.selected .diamond-bg polygon { stroke: #d4a843; stroke-width: 3; filter: drop-shadow(0 0 8px rgba(246,232,175,0.6)); }
+        .node-decision .node-label { position: relative; z-index: 1; font-size: 11px; line-height: 1.3; padding: 24px 18px; text-align: center; font-weight: 500; }
+
+        /* Detail Panel */
+        .detail-panel {
+            position: absolute; right: 0; top: 0; bottom: 0; width: 380px; background: #fff;
+            border-left: 1px solid #e0ddd8; z-index: 50; overflow-y: auto;
+            transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4,0,0.2,1);
+            box-shadow: -4px 0 20px rgba(0,0,0,0.08);
+        }
+        .detail-panel.open { transform: translateX(0); }
+        .detail-top { padding: 20px 24px; border-bottom: 1px solid #e8e5e0; }
+        .detail-close { position: absolute; top: 16px; right: 16px; background: none; border: none; font-size: 22px; cursor: pointer; color: #999; width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
+        .detail-close:hover { background: #f0ede8; color: #333; }
+        .detail-stage-badge { font-size: 11px; color: #8a7a68; background: #f0ede8; padding: 3px 10px; border-radius: 4px; display: inline-block; margin-bottom: 10px; font-family: 'JetBrains Mono', monospace; }
+        .detail-title { font-family: 'Fraunces', serif; font-size: 18px; font-weight: 600; line-height: 1.3; padding-right: 32px; }
+        .detail-body { padding: 20px 24px; }
+        .detail-desc { font-size: 14px; line-height: 1.65; color: #444; }
+        .detail-example { margin-top: 20px; padding: 14px 16px; background: #F9F7F3; border: 1px dashed #c4b8a4; border-radius: 8px; }
+        .detail-example-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: #8a7a68; font-weight: 600; margin-bottom: 8px; }
+        .detail-example p { font-size: 13px; color: #6d5f4f; line-height: 1.55; }
+        .detail-connections { margin-top: 20px; }
+        .detail-connections h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #8a7a68; margin-bottom: 8px; }
+        .detail-conn-list { list-style: none; }
+        .detail-conn-list li { font-size: 13px; padding: 4px 0; color: #555; display: flex; align-items: center; gap: 6px; }
+        .detail-conn-list li::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #1C3B37; flex-shrink: 0; }
+        .detail-conn-list li.feedback::before { background: #8aba70; }
+
+        /* Toolbar */
+        .toolbar {
+            position: absolute; bottom: 20px; right: 20px; z-index: 40;
+            background: #fff; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.1);
+            display: flex; align-items: center; gap: 2px; padding: 4px;
+        }
+        .toolbar button {
+            width: 34px; height: 34px; border: none; background: none; cursor: pointer;
+            border-radius: 6px; font-size: 16px; display: flex; align-items: center; justify-content: center;
+            color: #1C3B37; font-weight: 600;
+        }
+        .toolbar button:hover { background: #f0ede8; }
+        .toolbar .zoom-level { font-size: 11px; font-family: 'JetBrains Mono', monospace; padding: 0 6px; color: #8a7a68; min-width: 40px; text-align: center; }
+        .toolbar .sep { width: 1px; height: 20px; background: #e0ddd8; margin: 0 4px; }
+
+        /* Legend */
+        .legend {
+            position: absolute; bottom: 20px; left: 20px; z-index: 40;
+            background: #fff; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,0.1);
+            padding: 14px 18px; font-size: 11px; color: #555;
+        }
+        .legend-title { font-weight: 600; color: #1C3B37; margin-bottom: 8px; font-size: 12px; }
+        .legend-item { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+        .legend-item:last-child { margin-bottom: 0; }
+        .legend-swatch { flex-shrink: 0; }
+        .legend-swatch.process { width: 20px; height: 14px; background: #fff; border: 2px solid #1C3B37; border-radius: 4px; }
+        .legend-swatch.decision { width: 14px; height: 14px; background: #E7F3DA; border: 2px solid #8aba70; transform: rotate(45deg); }
+        .legend-line { width: 24px; height: 2px; background: #1C3B37; flex-shrink: 0; }
+        .legend-line.feedback { background: #8aba70; border-top: 2px dashed #8aba70; height: 0; }
+
+        /* Scrollbar */
+        .detail-panel::-webkit-scrollbar { width: 6px; }
+        .detail-panel::-webkit-scrollbar-track { background: transparent; }
+        .detail-panel::-webkit-scrollbar-thumb { background: #d0cdc7; border-radius: 3px; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script type="text/babel">
+        const { useState, useRef, useCallback, useMemo, useEffect } = React;
+
+        // ====================== CONSTANTS ======================
+        const CW = 1400, CH = 2200;
+
+        const STAGES = [
+            { id: 1, label: 'Prediction', y: 0, h: 290, bg: '#f6f4f0' },
+            { id: 2, label: 'Clustering', y: 290, h: 490, bg: '#faf9f6' },
+            { id: 3, label: 'Root Cause Analysis', y: 780, h: 320, bg: '#f6f4f0' },
+            { id: 4, label: 'Next Best Action', y: 1100, h: 420, bg: '#faf9f6' },
+            { id: 5, label: 'Execution', y: 1520, h: 290, bg: '#f6f4f0' },
+            { id: 6, label: 'Outcome Tracking', y: 1810, h: 390, bg: '#faf9f6' },
+        ];
+
+        const NODES = [
+            { id:'RAW', label:'Ingest raw customer data', stage:1, type:'process', x:700, y:55, w:210, h:44 },
+            { id:'SCORE', label:'Score every account: churn prob + expansion prob', stage:1, type:'process', x:700, y:140, w:240, h:50 },
+            { id:'THRESHOLD', label:'Above action threshold?', stage:1, type:'decision', x:700, y:240, w:150, h:100 },
+            { id:'PASSIVE', label:'Passive monitoring contributes training data', stage:1, type:'process', x:1070, y:240, w:210, h:50 },
+
+            { id:'SPLIT', label:'Which outcome cohort?', stage:2, type:'decision', x:700, y:350, w:150, h:100 },
+            { id:'CHURN_CLUSTER', label:'Cluster into churn archetypes', stage:2, type:'process', x:420, y:460, w:200, h:50 },
+            { id:'EXP_CLUSTER', label:'Cluster into expansion archetypes', stage:2, type:'process', x:980, y:460, w:210, h:50 },
+            { id:'CLUSTER_CHECK', label:'Account fits a cluster?', stage:2, type:'decision', x:700, y:560, w:150, h:100 },
+            { id:'UNCLUSTERED', label:'Route to manual CSM review with risk score + feature context', stage:2, type:'process', x:310, y:665, w:220, h:56 },
+            { id:'DELTA', label:'Migrated between clusters since last period?', stage:2, type:'decision', x:700, y:665, w:160, h:110 },
+            { id:'MONITOR', label:'Continue monitoring', stage:2, type:'process', x:480, y:750, w:170, h:44 },
+
+            { id:'RCA', label:'Multi-variate root cause analysis via feature importance', stage:3, type:'process', x:700, y:830, w:280, h:50 },
+            { id:'CHANMAP', label:'Map signal dimensions to action channels', stage:3, type:'decision', x:700, y:930, w:175, h:110 },
+            { id:'CHAN_CLIENT', label:'Client-facing channel', stage:3, type:'process', x:260, y:1050, w:160, h:44 },
+            { id:'CHAN_TECH', label:'Internal-technical channel', stage:3, type:'process', x:490, y:1050, w:180, h:44 },
+            { id:'CHAN_COMMERCIAL', label:'Internal-commercial channel', stage:3, type:'process', x:910, y:1050, w:190, h:44 },
+            { id:'CHAN_DEFERRED', label:'Deferred channel', stage:3, type:'process', x:1150, y:1050, w:150, h:44 },
+
+            { id:'ONBOARD', label:'Client onboarding maps action channels, targets, and autonomy boundaries', stage:4, type:'process', x:280, y:1180, w:260, h:56 },
+            { id:'CANDIDATES', label:'Per-channel candidate actions (3\u20135 per channel)', stage:4, type:'process', x:700, y:1200, w:260, h:50 },
+            { id:'CONTEXT', label:'Per-channel context filters remove infeasible actions', stage:4, type:'process', x:700, y:1280, w:270, h:50 },
+            { id:'URGENCY', label:'Urgency weighting ranks remaining', stage:4, type:'process', x:700, y:1355, w:230, h:50 },
+            { id:'DEDUP', label:'Per-channel recency dedup', stage:4, type:'process', x:700, y:1425, w:210, h:50 },
+            { id:'RANKED', label:'Coordinated action package with reasoning per channel', stage:4, type:'process', x:700, y:1495, w:280, h:50 },
+
+            { id:'STAKES', label:'Commercial stakes?', stage:5, type:'decision', x:700, y:1580, w:145, h:95 },
+            { id:'AUTO', label:'Autonomous execution', stage:5, type:'process', x:340, y:1670, w:170, h:44 },
+            { id:'HITL', label:'CSM reviews, approves or overrides', stage:5, type:'process', x:700, y:1670, w:210, h:50 },
+            { id:'ADVISORY', label:'Analysis + recommendation, human sign-off required', stage:5, type:'process', x:1070, y:1670, w:230, h:50 },
+            { id:'EXECUTE', label:'Playbook executes', stage:5, type:'process', x:480, y:1760, w:160, h:44 },
+            { id:'LOG_OVERRIDE', label:'Log: system recommended X, CSM chose Y', stage:5, type:'process', x:930, y:1760, w:230, h:50 },
+
+            { id:'LEADING', label:'Track & report leading indicator changes', stage:6, type:'process', x:280, y:1870, w:240, h:50 },
+            { id:'OUTCOME', label:'Track commercial outcome via CRM + billing events', stage:6, type:'process', x:700, y:1870, w:260, h:50 },
+            { id:'ATTRIB', label:'Attribution ledger in Sylvan internal DB', stage:6, type:'process', x:420, y:1970, w:220, h:50 },
+            { id:'MIGRATION', label:'Accounts migrate to healthier cluster?', stage:6, type:'decision', x:980, y:1970, w:160, h:105 },
+            { id:'CLASSIFY', label:'Classify each opp: accelerated vs discovered', stage:6, type:'process', x:420, y:2070, w:230, h:50 },
+            { id:'VALIDATED', label:'Playbook validated', stage:6, type:'process', x:830, y:2070, w:150, h:44 },
+            { id:'INEFFECTIVE', label:'Flag playbook for revision', stage:6, type:'process', x:1100, y:2070, w:170, h:44 },
+        ];
+
+        const EDGES = [
+            { from:'RAW', to:'SCORE' },
+            { from:'SCORE', to:'THRESHOLD' },
+            { from:'THRESHOLD', to:'PASSIVE', fp:'right', tp:'left', label:'No' },
+            { from:'THRESHOLD', to:'SPLIT', label:'Yes' },
+            { from:'SPLIT', to:'CHURN_CLUSTER', label:'Churn-likely' },
+            { from:'SPLIT', to:'EXP_CLUSTER', label:'Expansion-likely' },
+            { from:'CHURN_CLUSTER', to:'CLUSTER_CHECK' },
+            { from:'EXP_CLUSTER', to:'CLUSTER_CHECK' },
+            { from:'CLUSTER_CHECK', to:'UNCLUSTERED', label:'No' },
+            { from:'CLUSTER_CHECK', to:'DELTA', label:'Yes' },
+            { from:'DELTA', to:'MONITOR', label:'No change' },
+            { from:'DELTA', to:'RCA', label:'Yes' },
+            { from:'RCA', to:'CHANMAP' },
+            { from:'CHANMAP', to:'CHAN_CLIENT' },
+            { from:'CHANMAP', to:'CHAN_TECH' },
+            { from:'CHANMAP', to:'CHAN_COMMERCIAL' },
+            { from:'CHANMAP', to:'CHAN_DEFERRED' },
+            { from:'CHAN_CLIENT', to:'CANDIDATES' },
+            { from:'CHAN_TECH', to:'CANDIDATES' },
+            { from:'CHAN_COMMERCIAL', to:'CANDIDATES' },
+            { from:'CHAN_DEFERRED', to:'CANDIDATES' },
+            { from:'ONBOARD', to:'CANDIDATES', fp:'right', tp:'left' },
+            { from:'CANDIDATES', to:'CONTEXT' },
+            { from:'CONTEXT', to:'URGENCY' },
+            { from:'URGENCY', to:'DEDUP' },
+            { from:'DEDUP', to:'RANKED' },
+            { from:'RANKED', to:'STAKES' },
+            { from:'STAKES', to:'AUTO', label:'Digital CS tier' },
+            { from:'STAKES', to:'HITL', label:'Mid-tier' },
+            { from:'STAKES', to:'ADVISORY', label:'Key / strategic' },
+            { from:'AUTO', to:'EXECUTE' },
+            { from:'HITL', to:'EXECUTE', label:'Approved' },
+            { from:'HITL', to:'LOG_OVERRIDE', label:'Overridden' },
+            { from:'ADVISORY', to:'EXECUTE', label:'Approved' },
+            { from:'EXECUTE', to:'LEADING' },
+            { from:'EXECUTE', to:'OUTCOME' },
+            { from:'LEADING', to:'ATTRIB' },
+            { from:'LOG_OVERRIDE', to:'OUTCOME' },
+            { from:'OUTCOME', to:'ATTRIB' },
+            { from:'OUTCOME', to:'MIGRATION' },
+            { from:'ATTRIB', to:'CLASSIFY' },
+            { from:'MIGRATION', to:'VALIDATED', label:'Yes' },
+            { from:'MIGRATION', to:'INEFFECTIVE', label:'No' },
+            // Feedback loops
+            { from:'PASSIVE', to:'RAW', fb:true, side:'right', routeX:1280 },
+            { from:'VALIDATED', to:'CANDIDATES', fb:true, side:'left', routeX:80, label:'Reinforce in action ranking' },
+            { from:'LEADING', to:'CANDIDATES', fb:true, side:'left', routeX:45, label:'Early signal triggers re-evaluation' },
+            { from:'INEFFECTIVE', to:'SCORE', fb:true, side:'right', routeX:1330, label:'Retrain signals + revise mapping' },
+            { from:'LOG_OVERRIDE', to:'CONTEXT', fb:true, side:'right', routeX:1260, label:'CSM overrides improve ranking' },
+            { from:'UNCLUSTERED', to:'CHURN_CLUSTER', fb:true, side:'left', routeX:120, label:'Outliers form new archetypes' },
+        ];
+
+        // Node detail content from the Notion SASSY Data Flow doc
+        const DETAILS = {
+            RAW: { desc:'SASSY ingests raw customer data from multiple sources including CRM data, product usage telemetry, support tickets, billing events, and firmographic data. Data flows in continuously to keep scores up to date.', ex:'For Bitrise: build frequency, pipeline configurations, team size, support ticket history, billing status.' },
+            SCORE: { desc:'Produces a churn probability and expansion probability per account, updated continuously as new data flows in. These scores alone are not surfaced to users\u2014they serve as the entry gate for downstream processing.', ex:'SASSY identifies 35 out of 200 accounts as churn-likely based on build frequency decline and support ticket patterns.' },
+            THRESHOLD: { desc:'Configurable action threshold. Accounts above proceed to clustering and action determination. Accounts below remain in passive monitoring. The threshold is tunable per client based on team capacity and risk tolerance.', ex:'The CS team can handle ~15 interventions/week, so the threshold surfaces the top 15 by combined risk score and MRR.' },
+            PASSIVE: { desc:'Accounts below the action threshold remain in passive monitoring. They contribute training data for future model iterations without requiring any human intervention.', ex:'Threshold tuned to team capacity: 15 accounts/week the CS team can act on.' },
+            SPLIT: { desc:'Accounts that cross the action threshold are split into outcome cohorts. Churn-likely and expansion-likely accounts are clustered separately because they require fundamentally different interventions.' },
+            CHURN_CLUSTER: { desc:'Clustering within the churn cohort reveals distinct behavioral archetypes\u2014patterns of how accounts exhibit churn signals. Each archetype implies a different root cause and therefore a different intervention.', ex:'Patterns: "usage cliff" (sudden drop-off), "slow bleed" (gradual decline), "champion departure" (key contact gone silent).' },
+            EXP_CLUSTER: { desc:'Clustering within the expansion cohort reveals distinct growth archetypes\u2014patterns of how accounts signal readiness for growth.', ex:'Patterns: "power user ceiling" (maxed current tier), "team virality" (usage spreading across departments), "executive engagement spike".' },
+            CLUSTER_CHECK: { desc:'Not every account clusters cleanly. Accounts outside a distance threshold from any centroid get labeled "unclustered" rather than forced into the nearest group. This is an honest signal, not a failure.' },
+            UNCLUSTERED: { desc:'Unclustered accounts still carry a risk score and feature importance context but skip playbook automation. They route to manual CSM review. Over time, accumulated outliers may form new groupings\u2014the system discovering a new archetype.', ex:'Novel churn/expansion pattern. Accumulated outliers may form new archetypes over time.' },
+            DELTA: { desc:'Cluster transitions over time are the primary trigger for action, not static cluster membership. An account that migrated from a healthy cluster to "silent disengagement" this month is the actionable event. The delta between periodic snapshots drives workflows.' },
+            MONITOR: { desc:'Accounts that remain in the same cluster with no transition continue to be monitored. No new action is triggered\u2014the system waits for a meaningful change before intervening.' },
+            RCA: { desc:'With 100+ features feeding clustering, the root cause is typically a compound of co-occurring signals, not a single dominant driver. Feature importance analysis identifies which signal dimensions contribute and maps each to the appropriate action channel.', ex:'Gino\'s Multi Location lands in the "infra-stressed disengagement" cluster.\nFeature importance reveals:\n\u2022 Build failure rate (92%)\n\u2022 Admin login gap (84%)\n\u2022 Feature breadth contraction (78%)\n\u2022 Support ticket velocity (71%)\n\u2022 Billing dispute indicator (49%)\nThe root cause is compound: infrastructure instability is driving usage decline, compounded by unresolved billing friction.' },
+            CHANMAP: { desc:'Each signal dimension in the multi-variate cluster maps to an action channel based on the audience/system it implicates. Infra signals \u2192 internal-technical. Usage signals \u2192 client-facing re-engagement. Billing signals \u2192 internal-commercial. The result is parallel action streams, not a single prescription.', ex:'For Gino\'s, the signal dimensions map to three parallel channels:\n\u2022 Build failure rate + support tickets \u2192 Internal-technical channel\n\u2022 Usage decline + feature contraction \u2192 Client-facing channel\n\u2022 Billing dispute \u2192 Internal-commercial channel\nAll three channels activate simultaneously \u2014 the CSM doesn\'t pick one, the system fires all of them.' },
+            CHAN_CLIENT: { desc:'Client-facing actions directed at the customer: proactive emails acknowledging compound situations, re-engagement sequences, training session offers, EBR scheduling. This channel addresses usage decline, adoption gaps, and relationship signals visible to the customer.', ex:'Gino\'s Multi Location ($1,200/mo, renewal in 47 days):\nCSM sends email to their VP of Ops:\n"We\'ve noticed build pipeline instability affecting your team\'s workflow \u2014 our solutions team is already investigating. We\'d also like to schedule a 30-min session to help your team get the most out of [3 underused features]."\nOne email addresses both the infra pain and the adoption gap. The client feels seen across multiple dimensions, not just one.' },
+            CHAN_TECH: { desc:'Internal-technical actions routed to engineering and support teams: support ticket creation, solutions engineering escalation, infra review requests, product bug escalation. This channel addresses infrastructure degradation, build failures, and product friction signals.', ex:'Gino\'s Multi Location:\nSystem creates a P2 support ticket tagged "SASSY-escalated" with pre-attached context:\n\u2022 Build failure rate 340% above baseline\n\u2022 3 open support tickets in 5 days\n\u2022 Deploy frequency down 55%\n\u2022 Likely related to recent migration to arm64 runners\nSolutions engineering gets the ticket with signal context already attached \u2014 no CSM has to manually explain the situation.' },
+            CHAN_COMMERCIAL: { desc:'Internal-commercial actions routed to billing, finance, and deal desk: billing dispute resolution, contract adjustment review, pricing tier analysis. This channel addresses billing disputes, payment issues, and commercial friction signals.', ex:'Gino\'s Multi Location:\nSystem flags an open billing dispute ($240 overcharge from compute overage) to the billing team with note:\n"Account is in \'infra-stressed disengagement\' cluster. Renewal in 47 days, $1,200/mo MRR. Resolving this dispute removes a compounding friction point."\nBilling team prioritizes resolution knowing the churn context \u2014 this isn\'t just a billing issue, it\'s part of a compound risk.' },
+            CHAN_DEFERRED: { desc:'Actions queued for future execution after an immediate issue resolves: NPS follow-up surveys, satisfaction check-ins, adoption review sessions. These actions depend on resolution of actions in other channels and are scheduled with appropriate delays.', ex:'Gino\'s Multi Location:\nSystem queues two deferred actions:\n\u2022 NPS follow-up survey \u2192 fires 14 days after both the infra ticket and billing dispute are marked resolved\n\u2022 Training session invite \u2192 fires only if build frequency recovers >20% within that window (signals the account is re-engaging)\nDeferred actions gate on resolution of blocking issues \u2014 they don\'t fire into an unresolved situation.' },
+            ONBOARD: { desc:'Client onboarding discovers the action vocabulary: what channels exist (email, Slack, CRM, Jira), who receives actions in each channel, current CSM playbooks for compound signals, and autonomy boundaries per channel. Without this mapping, the system can generate signals but has nowhere to route the actions.', ex:'During Bitrise onboarding, the channel inventory is mapped:\n\u2022 Client-facing \u2192 CSM sends via Outreach sequences\n\u2022 Internal-technical \u2192 Jira tickets to the Solutions Engineering queue\n\u2022 Internal-commercial \u2192 Salesforce case to Billing Ops\n\u2022 Deferred \u2192 Gainsight timeline tasks\nAutonomy boundaries: email sequences fire autonomously for accounts <$500/mo. Jira tickets always require CSM approval. Billing flags are auto-routed.' },
+            CANDIDATES: { desc:'Each action channel gets its own candidate set of 3\u20135 actions. The candidates are specific to the channel and the signal dimensions that routed to it.', ex:'For Gino\'s "infra-stressed disengagement" cluster, each channel generates candidates independently:\nClient-facing: (1) proactive status email, (2) training session offer, (3) EBR with VP of Ops\nInternal-technical: (1) P2 support ticket, (2) solutions engineering escalation, (3) infra health review request\nInternal-commercial: (1) prioritize billing dispute resolution, (2) offer compute credit as goodwill, (3) contract adjustment review\nEach channel selects from its own candidates \u2014 they don\'t compete across channels.' },
+            CONTEXT: { desc:'Context filters apply independently per channel. Each channel\'s context window and relevant CRM/support data are evaluated separately. A filter that blocks one channel does not affect others.', ex:'For Gino\'s, context filters run per channel:\n\u2022 Client-facing: EBR happened 3 weeks ago (>14d threshold) \u2192 email is OK, but EBR option is filtered out (too recent for another)\n\u2022 Internal-technical: no open SASSY-escalated tickets exist \u2192 P2 ticket proceeds\n\u2022 Internal-commercial: billing dispute is not yet escalated \u2192 flag proceeds\nKey: if Gino\'s had received an EBR 5 days ago, the client-facing email would be blocked \u2014 but the technical and commercial channels would still fire independently.' },
+            URGENCY: { desc:'Remaining candidates per channel ranked by renewal proximity, account MRR, and model confidence. Compound signals (multiple risk factors firing simultaneously) sharpen overall urgency. Urgency applies across the whole package to determine execution priority.', ex:'Gino\'s Multi Location vs. Peak Poke & Bowl:\n\u2022 Gino\'s: $1,200/mo, renewal in 47 days, confidence 0.89, 4 co-occurring risk signals \u2192 Urgency: 82/100\n\u2022 Peak Poke: $950/mo, renewal in 90 days, confidence 0.72, 2 risk signals \u2192 Urgency: 65/100\nGino\'s action package fires first. Within the package, all channels share the same urgency \u2014 the compound nature means everything should move fast.' },
+            DEDUP: { desc:'Recency dedup checks per channel independently. Each channel maintains its own action history window. An action taken in one channel does not suppress actions in other channels.', ex:'For Gino\'s, dedup runs per channel:\n\u2022 Client-facing: last outreach email was 11 days ago (>7d window) \u2192 new email proceeds\n\u2022 Internal-technical: no SASSY-escalated ticket in last 30 days \u2192 ticket proceeds\n\u2022 Internal-commercial: billing was flagged 2 days ago by a different trigger \u2192 deduped, skips this cycle\nResult: 2 of 3 immediate channels fire. Commercial waits for the existing flag to resolve.' },
+            RANKED: { desc:'Output is a coordinated action package: 1\u20133 parallel actions across different channels, each with reasoning (which signal dimension drives it, relevant context, urgency justification). Presented as a unified intervention plan.', ex:'Gino\'s final action package (urgency 82/100):\n\u2460 CLIENT-FACING: Proactive email to VP of Ops re: infra impact + training offer\n\u00a0\u00a0\u00a0Driven by: usage decline + feature contraction signals\n\u2461 INTERNAL-TECH: P2 Jira ticket to Solutions Engineering re: build pipeline degradation\n\u00a0\u00a0\u00a0Driven by: build failure rate + support ticket signals\n\u2462 DEFERRED: NPS follow-up in 14 days post-resolution\n\u00a0\u00a0\u00a0Driven by: NPS signal, gated on ticket closure\n\u2718 COMMERCIAL: Skipped this cycle (existing billing flag active)\nCSM sees this as one unified plan, not three disconnected suggestions.' },
+            STAKES: { desc:'Execution tiers based on commercial stakes. The larger the account, the more human oversight. This mirrors how CS orgs already operate.', ex:'Digital CS = ARR at or below ~$30K. No dedicated CSM, so automation is the CS motion.' },
+            AUTO: { desc:'For digital CS accounts (typically \u2264$30K ARR): system executes autonomously. Creates Salesforce tasks, triggers Slack alerts, starts email sequences. These accounts don\'t have dedicated CSMs.' },
+            HITL: { desc:'For mid-tier accounts: the system surfaces recommendations with full reasoning for CSM approval or override. The CSM can approve (executes as recommended) or override (system logs the deviation as training signal).' },
+            ADVISORY: { desc:'For key/strategic accounts: the system provides analysis (risk score, root cause, recommended action) but never executes without explicit human sign-off. Getting it wrong on a $500K account has a fundamentally different cost.' },
+            EXECUTE: { desc:'The playbook executes\u2014either autonomously or after human approval. Actions are tracked end-to-end from recommendation through execution to outcome.' },
+            LOG_OVERRIDE: { desc:'When a CSM overrides the system recommendation, the deviation is logged: "system recommended X, CSM chose Y." This is especially valuable training signal because it encodes human judgment the model hasn\'t learned yet.' },
+            LEADING: { desc:'After a playbook fires, the system immediately monitors the specific metrics that triggered the original alert\u2014usage frequency, support ticket volume, admin engagement, feature adoption breadth. These leading indicators recover or degrade within days to weeks, providing reportable ROI signal long before commercial outcomes materialize. Metric deltas are surfaced in client-facing reports as concrete intermediate evidence the CS motion is working.', ex:'Alert fired on 40% usage decline. After outreach, usage recovers 25% within 14 days. Report "build frequency up 25% since intervention" as early evidence, months before the renewal event.' },
+            OUTCOME: { desc:'Tracks definitive commercial outcomes via CRM sync and billing events: renewals, churn events, expansion closes, opportunity creation. These lagging indicators prove bottom-line ROI. The system connects outcomes back to predictions through attribution tagging, classification, cluster migration scoring, and playbook effectiveness measurement.', ex:'Joined to CRM via account ID. No client schema changes. Tracks flag date, signal type, flag-to-opp lead time.' },
+            ATTRIB: { desc:'Sylvan maintains an internal attribution ledger tracking when the system first flagged each account, what signal type triggered it, and the time delta between Sylvan\'s flag and any corresponding opportunity in the CRM.' },
+            MIGRATION: { desc:'After a playbook fires, track whether target accounts migrated back to a healthier cluster in subsequent scoring cycles. This is portfolio-level measurement of whether the CS motion is working.' },
+            CLASSIFY: { desc:'Each attributed opportunity classified as "accelerated" (rep was already working the account; Sylvan flagged it faster) or "discovered" (rep had zero recent activity before Sylvan flagged). The "discovered" bucket is the strongest causation signal.' },
+            VALIDATED: { desc:'Playbooks that consistently move accounts back to healthy clusters get reinforced in action ranking. This closes the loop at the action level, not just the prediction level.' },
+            INEFFECTIVE: { desc:'Playbooks that don\'t move accounts back to healthy clusters get flagged for revision. Signals and action mappings are retrained to improve future recommendations.' },
+        };
+
+        // ====================== HELPERS ======================
+        const nodesMap = {};
+        NODES.forEach(n => nodesMap[n.id] = n);
+
+        function port(node, side) {
+            const isDec = node.type === 'decision';
+            const hw = node.w / 2, hh = node.h / 2;
+            switch(side) {
+                case 'top':    return { x: node.x, y: node.y - hh };
+                case 'bottom': return { x: node.x, y: node.y + hh };
+                case 'left':   return { x: node.x - hw, y: node.y };
+                case 'right':  return { x: node.x + hw, y: node.y };
+                default:       return { x: node.x, y: node.y };
+            }
+        }
+
+        function edgePath(edge) {
+            const fn = nodesMap[edge.from], tn = nodesMap[edge.to];
+            if (!fn || !tn) return '';
+            if (edge.fb) return feedbackPath(edge);
+            const fp = edge.fp || 'bottom', tp = edge.tp || 'top';
+            const p1 = port(fn, fp), p2 = port(tn, tp);
+            if (Math.abs(p1.x - p2.x) < 8) return `M${p1.x},${p1.y} L${p2.x},${p2.y}`;
+            const my = (p1.y + p2.y) / 2;
+            return `M${p1.x},${p1.y} C${p1.x},${my} ${p2.x},${my} ${p2.x},${p2.y}`;
+        }
+
+        function feedbackPath(edge) {
+            const fn = nodesMap[edge.from], tn = nodesMap[edge.to];
+            const isRight = edge.side === 'right';
+            const p1 = port(fn, isRight ? 'right' : 'left');
+            const p2 = port(tn, isRight ? 'right' : 'left');
+            const rx = edge.routeX;
+            const dy1 = 40, dy2 = 40;
+            return `M${p1.x},${p1.y} C${rx},${p1.y} ${rx},${p1.y - dy1} ${rx},${p1.y - dy1} L${rx},${p2.y + dy2} C${rx},${p2.y} ${rx},${p2.y} ${p2.x},${p2.y}`;
+        }
+
+        function labelPos(edge) {
+            const fn = nodesMap[edge.from], tn = nodesMap[edge.to];
+            if (edge.fb) {
+                const rx = edge.routeX;
+                const my = (fn.y + tn.y) / 2;
+                return { x: rx + (edge.side === 'right' ? 8 : -8), y: my, anchor: edge.side === 'right' ? 'start' : 'end' };
+            }
+            const fp = edge.fp || 'bottom', tp = edge.tp || 'top';
+            const p1 = port(fn, fp), p2 = port(tn, tp);
+            const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+            const dx = p2.x - p1.x;
+            return { x: mx + (dx > 50 ? -10 : dx < -50 ? 10 : 10), y: my - 6, anchor: dx > 50 ? 'end' : 'start' };
+        }
+
+        function getConnections(nodeId) {
+            const nodes = new Set(), edges = new Set();
+            if (!nodeId) return { nodes, edges };
+            nodes.add(nodeId);
+            EDGES.forEach((e, i) => {
+                if (e.from === nodeId || e.to === nodeId) {
+                    nodes.add(e.from);
+                    nodes.add(e.to);
+                    edges.add(i);
+                }
+            });
+            return { nodes, edges };
+        }
+
+        // ====================== COMPONENTS ======================
+        function GraphNode({ node, isHovered, isSelected, isDimmed, onHover, onClick }) {
+            const isDec = node.type === 'decision';
+            const cls = [
+                'node',
+                isDec ? 'node-decision' : 'node-process',
+                isHovered ? 'hovered' : '',
+                isSelected ? 'selected' : '',
+                isDimmed ? 'dimmed' : '',
+            ].filter(Boolean).join(' ');
+
+            return (
+                <div
+                    className={cls}
+                    style={{ left: node.x - node.w/2, top: node.y - node.h/2, width: node.w, height: node.h }}
+                    onMouseEnter={() => onHover(node.id)}
+                    onMouseLeave={() => onHover(null)}
+                    onClick={(e) => { e.stopPropagation(); onClick(node.id); }}
+                >
+                    {isDec && (
+                        <svg className="diamond-bg" viewBox={`0 0 ${node.w} ${node.h}`} preserveAspectRatio="none">
+                            <polygon points={`${node.w/2},3 ${node.w-3},${node.h/2} ${node.w/2},${node.h-3} 3,${node.h/2}`} />
+                        </svg>
+                    )}
+                    <span className="node-label">{node.label}</span>
+                </div>
+            );
+        }
+
+        function DetailPanel({ nodeId, onClose }) {
+            const node = nodesMap[nodeId];
+            const detail = DETAILS[nodeId] || {};
+            const stage = STAGES.find(s => s.id === node?.stage);
+            const conns = getConnections(nodeId);
+            const inEdges = EDGES.filter(e => e.to === nodeId && !e.fb);
+            const outEdges = EDGES.filter(e => e.from === nodeId && !e.fb);
+            const fbEdges = EDGES.filter(e => (e.from === nodeId || e.to === nodeId) && e.fb);
+            if (!node) return null;
+            return (
+                <div className={`detail-panel ${nodeId ? 'open' : ''}`}>
+                    <div className="detail-top">
+                        <button className="detail-close" onClick={onClose}>&times;</button>
+                        <div className="detail-stage-badge">Stage {stage?.id}: {stage?.label}</div>
+                        <div className="detail-title">{node.label}</div>
+                    </div>
+                    <div className="detail-body">
+                        <div className="detail-desc">{detail.desc || 'No additional details.'}</div>
+                        {detail.ex && (
+                            <div className="detail-example">
+                                <div className="detail-example-title">Illustrative Example</div>
+                                {detail.ex.split('\n').map((para, i) => <p key={i} style={i > 0 ? {marginTop:8} : {}}>{para}</p>)}
+                            </div>
+                        )}
+                        {(inEdges.length > 0 || outEdges.length > 0 || fbEdges.length > 0) && (
+                            <div className="detail-connections">
+                                {inEdges.length > 0 && (<>
+                                    <h4>Inputs</h4>
+                                    <ul className="detail-conn-list">
+                                        {inEdges.map((e, i) => <li key={i}>{nodesMap[e.from]?.label}{e.label ? ` (${e.label})` : ''}</li>)}
+                                    </ul>
+                                </>)}
+                                {outEdges.length > 0 && (<>
+                                    <h4 style={{marginTop:12}}>Outputs</h4>
+                                    <ul className="detail-conn-list">
+                                        {outEdges.map((e, i) => <li key={i}>{nodesMap[e.to]?.label}{e.label ? ` (${e.label})` : ''}</li>)}
+                                    </ul>
+                                </>)}
+                                {fbEdges.length > 0 && (<>
+                                    <h4 style={{marginTop:12}}>Feedback Loops</h4>
+                                    <ul className="detail-conn-list">
+                                        {fbEdges.map((e, i) => {
+                                            const other = e.from === nodeId ? e.to : e.from;
+                                            const dir = e.from === nodeId ? '\u2192' : '\u2190';
+                                            return <li key={i} className="feedback">{dir} {nodesMap[other]?.label}{e.label ? `: ${e.label}` : ''}</li>;
+                                        })}
+                                    </ul>
+                                </>)}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // ====================== APP ======================
+        function App() {
+            const [selected, setSelected] = useState(null);
+            const [hovered, setHovered] = useState(null);
+            const [zoom, setZoom] = useState(0.72);
+            const [pan, setPan] = useState({ x: 60, y: 20 });
+            const vpRef = useRef(null);
+            const dragging = useRef(false);
+            const lastPos = useRef({ x:0, y:0 });
+
+            const conn = useMemo(() => getConnections(hovered), [hovered]);
+            const hasHover = hovered !== null;
+
+            const onMouseDown = useCallback((e) => {
+                if (e.target.closest('.node') || e.target.closest('.detail-panel') || e.target.closest('.toolbar') || e.target.closest('.legend')) return;
+                dragging.current = true;
+                lastPos.current = { x: e.clientX, y: e.clientY };
+                vpRef.current?.classList.add('panning');
+            }, []);
+            const onMouseMove = useCallback((e) => {
+                if (!dragging.current) return;
+                const dx = e.clientX - lastPos.current.x;
+                const dy = e.clientY - lastPos.current.y;
+                lastPos.current = { x: e.clientX, y: e.clientY };
+                setPan(p => ({ x: p.x + dx, y: p.y + dy }));
+            }, []);
+            const onMouseUp = useCallback(() => {
+                dragging.current = false;
+                vpRef.current?.classList.remove('panning');
+            }, []);
+            const onWheel = useCallback((e) => {
+                e.preventDefault();
+                const delta = e.deltaY > 0 ? -0.05 : 0.05;
+                setZoom(z => Math.max(0.25, Math.min(2, z + delta)));
+            }, []);
+
+            useEffect(() => {
+                const vp = vpRef.current;
+                if (vp) vp.addEventListener('wheel', onWheel, { passive: false });
+                return () => { if (vp) vp.removeEventListener('wheel', onWheel); };
+            }, [onWheel]);
+
+            const zoomIn = () => setZoom(z => Math.min(2, z + 0.1));
+            const zoomOut = () => setZoom(z => Math.max(0.25, z - 0.1));
+            const resetView = () => { setZoom(0.72); setPan({ x: 60, y: 20 }); };
+
+            return (
+                <div className="app">
+                    <div className="header">
+                        <div style={{display:'flex',alignItems:'baseline'}}>
+                            <h1>SASSY Intelligence Map</h1>
+                            <span className="subtitle">End-to-end data flow: prediction &rarr; action &rarr; outcome</span>
+                        </div>
+                    </div>
+                    <div className="main">
+                        <div className="viewport" ref={vpRef}
+                            onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onMouseLeave={onMouseUp}
+                            onClick={() => setSelected(null)}
+                        >
+                            <div className="canvas" style={{ width: CW, height: CH, transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})` }}>
+                                {/* Stage backgrounds */}
+                                {STAGES.map(s => (
+                                    <div key={s.id} className="stage-bg" style={{ top: s.y, height: s.h, background: s.bg }}>
+                                        <div className="stage-header">
+                                            <div className="stage-num">Stage {s.id}</div>
+                                            <div className="stage-name">{s.label}</div>
+                                        </div>
+                                    </div>
+                                ))}
+
+                                {/* Edges SVG */}
+                                <svg className="edges-layer" width={CW} height={CH}>
+                                    <defs>
+                                        <marker id="ah" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="8" markerHeight="7" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#1C3B37" opacity="0.6"/></marker>
+                                        <marker id="ah-hl" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="9" markerHeight="8" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#1C3B37"/></marker>
+                                        <marker id="ah-fb" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#8aba70" opacity="0.7"/></marker>
+                                    </defs>
+                                    {/* Feedback edges (behind) */}
+                                    {EDGES.map((edge, i) => {
+                                        if (!edge.fb) return null;
+                                        const d = edgePath(edge);
+                                        const hl = conn.edges.has(i);
+                                        const lp = edge.label ? labelPos(edge) : null;
+                                        return (
+                                            <g key={`fb-${i}`} opacity={hasHover && !hl ? 0.15 : 0.7}>
+                                                <path d={d} fill="none" stroke="#8aba70" strokeWidth={hl ? 2.5 : 1.8} strokeDasharray="8 4" markerEnd="url(#ah-fb)" className="edge-path"/>
+                                                {lp && edge.label && (
+                                                    <text x={lp.x} y={lp.y} textAnchor={lp.anchor} className="edge-label feedback-label">{edge.label}</text>
+                                                )}
+                                            </g>
+                                        );
+                                    })}
+                                    {/* Normal edges */}
+                                    {EDGES.map((edge, i) => {
+                                        if (edge.fb) return null;
+                                        const d = edgePath(edge);
+                                        const hl = conn.edges.has(i);
+                                        const dim = hasHover && !hl;
+                                        const lp = edge.label ? labelPos(edge) : null;
+                                        return (
+                                            <g key={`e-${i}`} opacity={dim ? 0.12 : 1}>
+                                                <path d={d} fill="none" stroke={hl ? '#1C3B37' : '#9aafab'} strokeWidth={hl ? 2.5 : 1.5} markerEnd={hl ? 'url(#ah-hl)' : 'url(#ah)'} className="edge-path"/>
+                                                {lp && edge.label && (<>
+                                                    <rect x={lp.x - (lp.anchor === 'end' ? edge.label.length * 5.5 : -3)} y={lp.y - 10} width={edge.label.length * 6 + 6} height={14} rx={3} className="edge-label-bg" opacity={dim ? 0 : 0.85}/>
+                                                    <text x={lp.x} y={lp.y} textAnchor={lp.anchor} className="edge-label">{edge.label}</text>
+                                                </>)}
+                                            </g>
+                                        );
+                                    })}
+                                </svg>
+
+                                {/* Nodes */}
+                                {NODES.map(node => (
+                                    <GraphNode
+                                        key={node.id}
+                                        node={node}
+                                        isHovered={hovered === node.id}
+                                        isSelected={selected === node.id}
+                                        isDimmed={hasHover && !conn.nodes.has(node.id)}
+                                        onHover={setHovered}
+                                        onClick={(id) => setSelected(id === selected ? null : id)}
+                                    />
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Detail Panel */}
+                        {selected && <DetailPanel nodeId={selected} onClose={() => setSelected(null)} />}
+                    </div>
+
+                    {/* Toolbar */}
+                    <div className="toolbar">
+                        <button onClick={zoomIn} title="Zoom in">+</button>
+                        <span className="zoom-level">{Math.round(zoom * 100)}%</span>
+                        <button onClick={zoomOut} title="Zoom out">&minus;</button>
+                        <div className="sep"></div>
+                        <button onClick={resetView} title="Reset view" style={{fontSize:13,width:'auto',padding:'0 10px'}}>Reset</button>
+                    </div>
+
+                    {/* Legend */}
+                    <div className="legend">
+                        <div className="legend-title">Legend</div>
+                        <div className="legend-item"><div className="legend-swatch process"></div> Process step</div>
+                        <div className="legend-item"><div className="legend-swatch decision"></div> Decision point</div>
+                        <div className="legend-item"><div className="legend-line"></div> Data flow</div>
+                        <div className="legend-item"><div className="legend-line feedback"></div> Feedback loop</div>
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
